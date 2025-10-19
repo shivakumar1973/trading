@@ -18,7 +18,7 @@ interface MarketData {
 
 export function setupWebSocket(server: HTTPServer) {
   const wss = new WebSocketServer({ server, path: '/api/ws' });
-  const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY;
+  const FINNHUB_API_KEY = 'd3q8079r01qgab53iu50d3q8079r01qgab53iu5g';
 
   // Initialize Firebase
   const firebaseDb = initializeFirebase();
