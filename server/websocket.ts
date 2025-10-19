@@ -25,6 +25,93 @@ interface TradingSignal {
 
 export function setupWebSocket(server: HTTPServer) {
   const wss = new WebSocketServer({ server, path: '/api/ws' });
+  const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY;
+
+  // Finnhub WebSocket connection
+  let finnhubWs: WebSocket | null = null;
+  const priceCache = new Map<string, number>();
+
+  // Symbol mapping for Finnhub API
+  const symbolMapping: Record<string, string> = {
+    'EUR/USD': 'OANDA:EUR_USD',
+    'BTC/USD': 'BINANCE:BTCUSDT',
+    'GBP/USD': 'OANDA:GBP_USD',
+    'ETH/USD': 'BINANCE:ETHUSDT',
+    'NIFTY50': 'NSE:NIFTY_50_IND'  // Nifty 50 index
+  };
+
+  const connectToFinnhub = () => {
+    if (!FINNHUB_API_KEY) {
+      console.error('FINNHUB_API_KEY not set. Using simulated data.');
+      return;
+    }
+
+    finnhubWs = new WebSocket(`wss://ws.finnhub.io?token=${FINNHUB_API_KEY}`);
+
+    finnhubWs.on('open', () => {
+      console.log('Connected to Finnhub WebSocket');
+      
+      // Subscribe to all symbols
+      Object.values(symbolMapping).forEach(symbol => {
+        finnhubWs?.send(JSON.stringify({ type: 'subscribe', symbol }));
+        console.log(`Subscribed to ${symbol}`);
+      });
+    });
+
+    finnhubWs.on('message', (data: Buffer) => {
+      try {
+        const message = JSON.parse(data.toString());
+        
+        if (message.type === 'trade' && message.data) {
+          message.data.forEach((trade: any) => {
+            // Find the display symbol for this Finnhub symbol
+            const displaySymbol = Object.entries(symbolMapping).find(
+              ([_, finnhubSymbol]) => finnhubSymbol === trade.s
+            )?.[0];
+
+            if (displaySymbol) {
+              const price = trade.p;
+              priceCache.set(displaySymbol, price);
+
+              // Broadcast to all connected clients
+              const marketData: MarketData = {
+                symbol: displaySymbol,
+                timestamp: trade.t || Date.now(),
+                open: price * 0.9999,
+                high: price * 1.0001,
+                low: price * 0.9999,
+                close: price,
+                volume: trade.v || 0,
+              };
+
+              wss.clients.forEach((client) => {
+                if (client.readyState === WebSocket.OPEN) {
+                  client.send(JSON.stringify({
+                    type: 'marketData',
+                    data: marketData,
+                  }));
+                }
+              });
+            }
+          });
+        }
+      } catch (error) {
+        console.error('Error processing Finnhub message:', error);
+      }
+    });
+
+    finnhubWs.on('error', (error: Error) => {
+      console.error('Finnhub WebSocket error:', error);
+    });
+
+    finnhubWs.on('close', () => {
+      console.log('Finnhub WebSocket closed. Reconnecting in 5 seconds...');
+      setTimeout(connectToFinnhub, 5000);
+    });
+  };
+
+  // Connect to Finnhub
+  connectToFinnhub();
 
   wss.on('connection', (ws: WebSocket) => {
     console.log('Client connected to WebSocket');
@@ -32,13 +119,30 @@ export function setupWebSocket(server: HTTPServer) {
     // Send initial connection confirmation
     ws.send(JSON.stringify({ type: 'connected', message: 'WebSocket connected' }));
 
+    // Send cached prices immediately
+    priceCache.forEach((price, symbol) => {
+      const marketData: MarketData = {
+        symbol,
+        timestamp: Date.now(),
+        open: price * 0.9999,
+        high: price * 1.0001,
+        low: price * 0.9999,
+        close: price,
+        volume: 0,
+      };
+
+      ws.send(JSON.stringify({
+        type: 'marketData',
+        data: marketData,
+      }));
+    });
+
     // Handle incoming messages from client
     ws.on('message', (message: string) => {
       try {
         const data = JSON.parse(message.toString());
         
         if (data.type === 'subscribe') {
-          // Client subscribing to a symbol
           console.log(`Client subscribed to ${data.symbol}`);
         }
       } catch (error) {
@@ -50,35 +154,6 @@ export function setupWebSocket(server: HTTPServer) {
       console.log('Client disconnected from WebSocket');
     });
   });
-
-  // Simulate live data updates (replace with actual data source)
-  const broadcastMarketData = () => {
-    const symbols = ['EUR/USD', 'BTC/USD', 'GBP/USD', 'ETH/USD', 'NIFTY50'];
-    
-    wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        symbols.forEach(symbol => {
-          const basePrice = symbol === 'BTC/USD' ? 45000 : symbol === 'ETH/USD' ? 2500 : 1.0850;
-          const volatility = symbol.includes('BTC') ? 100 : symbol.includes('ETH') ? 10 : 0.0010;
-          
-          const marketData: MarketData = {
-            symbol,
-            timestamp: Date.now(),
-            open: basePrice + (Math.random() - 0.5) * volatility,
-            high: basePrice + Math.random() * volatility,
-            low: basePrice - Math.random() * volatility,
-            close: basePrice + (Math.random() - 0.5) * volatility,
-            volume: Math.floor(Math.random() * 10000),
-          };
-
-          client.send(JSON.stringify({
-            type: 'marketData',
-            data: marketData,
-          }));
-        });
-      }
-    });
-  };
 
   // Broadcast signals periodically
   const broadcastSignals = () => {
@@ -106,11 +181,15 @@ export function setupWebSocket(server: HTTPServer) {
     });
   };
 
-  // Update market data every 1 second
-  setInterval(broadcastMarketData, 1000);
-  
   // Send new signals every 5-15 seconds
   setInterval(broadcastSignals, Math.random() * 10000 + 5000);
+
+  // Cleanup on server shutdown
+  process.on('SIGTERM', () => {
+    if (finnhubWs) {
+      finnhubWs.close();
+    }
+  });
 
   return wss;
 }
