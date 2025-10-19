@@ -13,6 +13,8 @@ import { useState, useEffect } from "react";
 interface TopNavProps {
   selectedSymbol: string;
   onSymbolChange: (symbol: string) => void;
+  isLive?: boolean;
+  latency?: number;
 }
 
 const SYMBOLS = ['EUR/USD', 'BTC/USD', 'NIFTY50', 'GBP/USD', 'ETH/USD'];
@@ -22,7 +24,7 @@ export default function TopNav({
   onSymbolChange,
   isLive = false,
   latency = 0,
-}: TopNavProps & { isLive?: boolean; latency?: number }) {
+}: TopNavProps) {
   const [isDark, setIsDark] = useState(true);
 
   useEffect(() => {
