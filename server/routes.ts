@@ -11,8 +11,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     // Generate historical data (replace with actual data source)
     const data = Array.from({ length: Number(limit) }, (_, i) => {
-      const basePrice = symbol === 'BTC/USD' ? 45000 : symbol === 'ETH/USD' ? 2500 : 1.0850;
-      const volatility = symbol.includes('BTC') ? 100 : symbol.includes('ETH') ? 10 : 0.0010;
+      const basePrice = symbol === 'BTC/USD' ? 45000 : 
+                       symbol === 'ETH/USD' ? 2500 : 
+                       symbol === 'NIFTY50' ? 21500 : 
+                       1.0850;
+      const volatility = symbol.includes('BTC') ? 100 : 
+                        symbol.includes('ETH') ? 10 : 
+                        symbol === 'NIFTY50' ? 50 : 
+                        0.0010;
       const trend = i * (volatility * 0.01);
       const random = (Math.random() - 0.5) * volatility;
       

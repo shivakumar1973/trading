@@ -42,10 +42,12 @@ export function setupWebSocket(server: HTTPServer) {
 
   const connectToFinnhub = () => {
     if (!FINNHUB_API_KEY) {
-      console.error('FINNHUB_API_KEY not set. Using simulated data.');
+      console.error('FINNHUB_API_KEY not set in environment. Using simulated data fallback.');
+      startSimulatedData();
       return;
     }
 
+    console.log('Connecting to Finnhub with API key...');
     finnhubWs = new WebSocket(`wss://ws.finnhub.io?token=${FINNHUB_API_KEY}`);
 
     finnhubWs.on('open', () => {
@@ -108,6 +110,50 @@ export function setupWebSocket(server: HTTPServer) {
       console.log('Finnhub WebSocket closed. Reconnecting in 5 seconds...');
       setTimeout(connectToFinnhub, 5000);
     });
+  };
+
+  // Simulated data fallback
+  const startSimulatedData = () => {
+    console.log('Starting simulated market data...');
+    
+    const basePrices: Record<string, number> = {
+      'EUR/USD': 1.0850,
+      'BTC/USD': 45000,
+      'GBP/USD': 1.2650,
+      'ETH/USD': 2500,
+      'NIFTY50': 21500,
+    };
+
+    setInterval(() => {
+      Object.keys(basePrices).forEach(symbol => {
+        const basePrice = basePrices[symbol];
+        const volatility = symbol.includes('BTC') ? 100 : 
+                          symbol.includes('ETH') ? 10 : 
+                          symbol === 'NIFTY50' ? 50 : 0.0010;
+        
+        const price = basePrice + (Math.random() - 0.5) * volatility;
+        priceCache.set(symbol, price);
+
+        const marketData: MarketData = {
+          symbol,
+          timestamp: Date.now(),
+          open: price * 0.9999,
+          high: price * 1.0001,
+          low: price * 0.9999,
+          close: price,
+          volume: Math.floor(Math.random() * 10000),
+        };
+
+        wss.clients.forEach((client) => {
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(JSON.stringify({
+              type: 'marketData',
+              data: marketData,
+            }));
+          }
+        });
+      });
+    }, 1000);
   };
 
   // Connect to Finnhub
