@@ -1,6 +1,10 @@
-
 import { Server as HTTPServer } from "http";
 import { WebSocketServer, WebSocket } from "ws";
+import { initializeFirebase, getFirebaseDatabase } from './firebase';
+import { FirebaseStorageService, StoredCandle } from './services/firebaseStorage';
+import { calculateIndicators } from './services/indicators';
+import { detectSignals, TradingSignal } from './services/signalDetector';
+import { generateAIPrediction } from './services/aiPredictor';
 
 interface MarketData {
   symbol: string;
@@ -12,24 +16,24 @@ interface MarketData {
   volume?: number;
 }
 
-interface TradingSignal {
-  id: string;
-  type: 'ema_cross' | 'rsi' | 'macd' | 'ai_prediction';
-  direction: 'bullish' | 'bearish';
-  symbol: string;
-  timestamp: string;
-  confidence: number;
-  description: string;
-  source: 'rule' | 'ml';
-}
-
 export function setupWebSocket(server: HTTPServer) {
   const wss = new WebSocketServer({ server, path: '/api/ws' });
   const FINNHUB_API_KEY = process.env.FINNHUB_API_KEY;
 
+  // Initialize Firebase
+  const firebaseDb = initializeFirebase();
+  const firebaseStorage = firebaseDb ? new FirebaseStorageService(firebaseDb) : null;
+
   // Finnhub WebSocket connection
   let finnhubWs: WebSocket | null = null;
   const priceCache = new Map<string, number>();
+  
+  // Store candle history for each symbol (in memory)
+  const candleHistory = new Map<string, StoredCandle[]>();
+  
+  // Initialize candle history for each symbol
+  const SYMBOLS = ['EUR/USD', 'BTC/USD', 'GBP/USD', 'ETH/USD', 'NIFTY50'];
+  SYMBOLS.forEach(symbol => candleHistory.set(symbol, []));
 
   // Symbol mapping for Finnhub API
   const symbolMapping: Record<string, string> = {
@@ -37,7 +41,109 @@ export function setupWebSocket(server: HTTPServer) {
     'BTC/USD': 'BINANCE:BTCUSDT',
     'GBP/USD': 'OANDA:GBP_USD',
     'ETH/USD': 'BINANCE:ETHUSDT',
-    'NIFTY50': 'NSE:NIFTY_50_IND'  // Nifty 50 index
+    'NIFTY50': 'NSE:NIFTY_50_IND'
+  };
+
+  // Process market data and detect signals
+  const processMarketData = async (marketData: MarketData) => {
+    const candle: StoredCandle = {
+      symbol: marketData.symbol,
+      timestamp: marketData.timestamp,
+      open: marketData.open,
+      high: marketData.high,
+      low: marketData.low,
+      close: marketData.close,
+      volume: marketData.volume,
+    };
+
+    // Store in Firebase if available
+    if (firebaseStorage) {
+      try {
+        await firebaseStorage.storeCandle(candle);
+      } catch (error) {
+        console.error('Error storing candle to Firebase:', error);
+      }
+    }
+
+    // Update in-memory candle history
+    const history = candleHistory.get(marketData.symbol) || [];
+    history.push(candle);
+    
+    // Keep last 100 candles
+    if (history.length > 100) {
+      history.shift();
+    }
+    candleHistory.set(marketData.symbol, history);
+
+    // Calculate indicators if we have enough data
+    if (history.length >= 34) {
+      const currentIndicators = calculateIndicators(history);
+      const previousIndicators = history.length >= 35 
+        ? calculateIndicators(history.slice(0, -1))
+        : currentIndicators;
+
+      // Detect rule-based signals
+      const signals = detectSignals({
+        symbol: marketData.symbol,
+        currentIndicators,
+        previousIndicators,
+      });
+
+      // Broadcast and store signals
+      for (const signal of signals) {
+        broadcastSignal(signal);
+        
+        if (firebaseStorage) {
+          try {
+            await firebaseStorage.storeSignal(signal);
+          } catch (error) {
+            console.error('Error storing signal to Firebase:', error);
+          }
+        }
+      }
+    }
+  };
+
+  // Generate AI predictions periodically
+  const generateAIPredictions = async () => {
+    for (const symbol of SYMBOLS) {
+      const history = candleHistory.get(symbol) || [];
+      
+      if (history.length >= 50) {
+        const indicators = calculateIndicators(history);
+        const recentPrices = history.slice(-50).map(c => c.close);
+        
+        const prediction = generateAIPrediction({
+          symbol,
+          indicators,
+          recentPrices,
+        });
+
+        if (prediction) {
+          broadcastSignal(prediction);
+          
+          if (firebaseStorage) {
+            try {
+              await firebaseStorage.storeSignal(prediction);
+            } catch (error) {
+              console.error('Error storing AI prediction to Firebase:', error);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  // Broadcast signal to all connected clients
+  const broadcastSignal = (signal: TradingSignal) => {
+    wss.clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(JSON.stringify({
+          type: 'signal',
+          data: signal,
+        }));
+      }
+    });
   };
 
   const connectToFinnhub = () => {
@@ -75,7 +181,7 @@ export function setupWebSocket(server: HTTPServer) {
               const price = trade.p;
               priceCache.set(displaySymbol, price);
 
-              // Broadcast to all connected clients
+              // Create market data
               const marketData: MarketData = {
                 symbol: displaySymbol,
                 timestamp: trade.t || Date.now(),
@@ -86,6 +192,10 @@ export function setupWebSocket(server: HTTPServer) {
                 volume: trade.v || 0,
               };
 
+              // Process for signals
+              processMarketData(marketData);
+
+              // Broadcast to all connected clients
               wss.clients.forEach((client) => {
                 if (client.readyState === WebSocket.OPEN) {
                   client.send(JSON.stringify({
@@ -132,6 +242,7 @@ export function setupWebSocket(server: HTTPServer) {
                           symbol === 'NIFTY50' ? 50 : 0.0010;
         
         const price = basePrice + (Math.random() - 0.5) * volatility;
+        basePrices[symbol] = price; // Update base price for trending behavior
         priceCache.set(symbol, price);
 
         const marketData: MarketData = {
@@ -144,6 +255,10 @@ export function setupWebSocket(server: HTTPServer) {
           volume: Math.floor(Math.random() * 10000),
         };
 
+        // Process for signals
+        processMarketData(marketData);
+
+        // Broadcast to clients
         wss.clients.forEach((client) => {
           if (client.readyState === WebSocket.OPEN) {
             client.send(JSON.stringify({
@@ -158,6 +273,9 @@ export function setupWebSocket(server: HTTPServer) {
 
   // Connect to Finnhub
   connectToFinnhub();
+
+  // Generate AI predictions every 30 seconds
+  setInterval(generateAIPredictions, 30000);
 
   wss.on('connection', (ws: WebSocket) => {
     console.log('Client connected to WebSocket');
@@ -200,35 +318,6 @@ export function setupWebSocket(server: HTTPServer) {
       console.log('Client disconnected from WebSocket');
     });
   });
-
-  // Broadcast signals periodically
-  const broadcastSignals = () => {
-    wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        const signalTypes: TradingSignal['type'][] = ['ema_cross', 'rsi', 'macd', 'ai_prediction'];
-        const randomType = signalTypes[Math.floor(Math.random() * signalTypes.length)];
-        
-        const signal: TradingSignal = {
-          id: Date.now().toString(),
-          type: randomType,
-          direction: Math.random() > 0.5 ? 'bullish' : 'bearish',
-          symbol: ['EUR/USD', 'BTC/USD', 'NIFTY50'][Math.floor(Math.random() * 3)],
-          timestamp: new Date().toLocaleTimeString(),
-          confidence: Math.floor(Math.random() * 30) + 60,
-          description: `${randomType.toUpperCase()} signal detected`,
-          source: randomType === 'ai_prediction' ? 'ml' : 'rule',
-        };
-
-        client.send(JSON.stringify({
-          type: 'signal',
-          data: signal,
-        }));
-      }
-    });
-  };
-
-  // Send new signals every 5-15 seconds
-  setInterval(broadcastSignals, Math.random() * 10000 + 5000);
 
   // Cleanup on server shutdown
   process.on('SIGTERM', () => {
