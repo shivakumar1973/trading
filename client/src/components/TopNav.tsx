@@ -17,7 +17,12 @@ interface TopNavProps {
 
 const SYMBOLS = ['EUR/USD', 'BTC/USD', 'NIFTY50', 'GBP/USD', 'ETH/USD'];
 
-export default function TopNav({ selectedSymbol, onSymbolChange }: TopNavProps) {
+export default function TopNav({
+  selectedSymbol,
+  onSymbolChange,
+  isLive = false,
+  latency = 0,
+}: TopNavProps & { isLive?: boolean; latency?: number }) {
   const [isDark, setIsDark] = useState(true);
 
   useEffect(() => {
@@ -39,7 +44,7 @@ export default function TopNav({ selectedSymbol, onSymbolChange }: TopNavProps) 
             </div>
             <span className="hidden sm:inline">Trading Visualizer</span>
           </h1>
-          
+
           <Select value={selectedSymbol} onValueChange={onSymbolChange}>
             <SelectTrigger className="w-36 font-mono" data-testid="select-symbol">
               <SelectValue />
@@ -55,8 +60,8 @@ export default function TopNav({ selectedSymbol, onSymbolChange }: TopNavProps) 
         </div>
 
         <div className="flex items-center gap-4">
-          <LiveStatusBadge isLive={true} latency={42} />
-          
+          <LiveStatusBadge isLive={isLive} latency={latency} />
+
           <Button
             size="icon"
             variant="ghost"
@@ -65,7 +70,7 @@ export default function TopNav({ selectedSymbol, onSymbolChange }: TopNavProps) 
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
-          
+
           <Button
             size="icon"
             variant="ghost"
